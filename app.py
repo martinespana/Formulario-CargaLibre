@@ -1,6 +1,6 @@
 """CargaLibre: server-backed forms, individual links, private administration."""
-import base64, hashlib, hmac, io, json, os, re, secrets, sqlite3, time, uuid
-from datetime import datetime, timezone
+import base64, csv, hashlib, hmac, io, json, os, re, secrets, sqlite3, tempfile, time, unicodedata, uuid, zipfile
+from datetime import date, datetime, time as daytime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,11 +17,21 @@ from reportlab.lib.pagesizes import A4
 DECLARATION = 'Declaro que soy la persona identificada en este formulario, que lo he diligenciado personalmente y que la información suministrada es veraz. Confirmo que he revisado su contenido y que la firma registrada corresponde a mi manifestación de aceptación.'
 FORM_VERSION = 2
 COMPANIES = 'COOPERATIVA CARGA LIBRE Y CARGA LIBRE S.A.S.'
-POLICY = 'Autorizo a Cooperativa Carga Libre y Carga Libre S.A.S. a tratar los datos suministrados para la evaluación y vinculación de conductores terceros, verificación de referencias y seguridad de las operaciones de transporte. He podido consultar la política de tratamiento de datos y los canales para ejercer mis derechos.'
+# Text, link and version of the agreement are sealed together in each record: change all three at once.
+POLICY = 'Leí y acepto el Acuerdo de seguridad. Me comprometo a cuidar la carga, los precintos y la información del viaje, a no participar en actividades ilícitas, a no ofrecer ni recibir sobornos y a avisar de inmediato cualquier novedad.'
+POLICY_URL = 'https://cargalibre.com.co/acuerdo-seguridad-conductores/'
+POLICY_VERSION = 'V01'
 LABELS = {'nombre':'NOMBRES Y APELLIDOS','documento':'DOCUMENTO','tipoDocumento':'TIPO DE DOCUMENTO','telefono':'CELULAR DECLARADO (SIN VERIFICACIÓN TÉCNICA)','ciudad':'CIUDAD','direccion':'DIRECCIÓN','pep':'¿USTED ES UNA PERSONA EXPUESTA POLÍTICAMENTE (PEP)?','relacionCargaLibre':'¿USTED O LA EMPRESA QUE REPRESENTA ES FAMILIAR O TIENE ALGUNA RELACIÓN CON ALGÚN COLABORADOR, CLIENTE, PROVEEDOR O CONTRAPARTE ACTIVA DE CARGA LIBRE?','rol':'QUIEN DILIGENCIA','tramite':'TIPO DE REGISTRO','placa':'PLACA','modelo':'MODELO','tipoVehiculo':'TIPO DE VEHÍCULO','trailer':'PLACA TRÁILER','propio':'¿ES EL PROPIETARIO?','tenedor':'¿EXISTE OTRO TENEDOR?','propNombre':'PROPIETARIO','propTipoDocumento':'TIPO DE DOCUMENTO PROPIETARIO','propDocumento':'DOCUMENTO PROPIETARIO','propTelefono':'TELÉFONO PROPIETARIO','propCiudad':'CIUDAD PROPIETARIO','propDireccion':'DIRECCIÓN PROPIETARIO','tenNombre':'TENEDOR','tenDocumento':'DOCUMENTO TENEDOR','tenTelefono':'TELÉFONO TENEDOR','tenCiudad':'CIUDAD TENEDOR','tenDireccion':'DIRECCIÓN TENEDOR','contacto':'CONTACTO DE EMERGENCIA','parentesco':'PARENTESCO','contactoTel':'TELÉFONO DE EMERGENCIA','contacto2':'SEGUNDO CONTACTO','parentesco2':'PARENTESCO SEGUNDO CONTACTO','contacto2Tel':'TELÉFONO SEGUNDO CONTACTO','empresaA':'REFERENCIA A','empresaATel':'TELÉFONO REFERENCIA A','empresaB':'REFERENCIA B','empresaBTel':'TELÉFONO REFERENCIA B'}
+
+VEHICLES = ['NHR','TURBO','SENCILLO','DOBLETROQUE','PATINETA','MULA']
+FILTERS = ('q','desde','hasta','sucursal','despachador','vehiculo','pep','relacion')
+EXPORT_LIMIT = 1000
 
 def canonical(obj): return json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
 def digest(value): return hashlib.sha256(value.encode() if isinstance(value,str) else value).hexdigest()
+def csv_cell(value):
+    # Driver-supplied text must never be run as a formula by Excel.
+    return "'"+value if value[:1] in ('=','+','-','@') else value
 def now(): return datetime.now(timezone.utc).isoformat()
 def connect(path):
     db=sqlite3.connect(path,timeout=30,isolation_level=None);db.row_factory=sqlite3.Row
@@ -29,7 +39,7 @@ def connect(path):
 
 def create_app(test_config=None):
     app=Flask(__name__)
-    app.config.update(DATA_DIR=os.environ.get('DATA_DIR','./data'),PRODUCTION=os.environ.get('APP_ENV')=='production',TESTING=False,MAX_CONTENT_LENGTH=700_000,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',PERMANENT_SESSION_LIFETIME=86400*7,POLICY_APPROVED=os.environ.get('POLICY_APPROVED')=='yes',POLICY_URL=os.environ.get('POLICY_URL','https://cargalibre.com.co/tratamiento-datos'),PUBLIC_URL=os.environ.get('PUBLIC_URL','http://127.0.0.1:8766'),TRUST_PROXY=os.environ.get('TRUST_PROXY')=='yes',SECRET_KEY=os.environ.get('SECRET_KEY'))
+    app.config.update(DATA_DIR=os.environ.get('DATA_DIR','./data'),PRODUCTION=os.environ.get('APP_ENV')=='production',TESTING=False,MAX_CONTENT_LENGTH=700_000,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',PERMANENT_SESSION_LIFETIME=86400*7,POLICY_APPROVED=os.environ.get('POLICY_APPROVED')=='yes',POLICY_URL=POLICY_URL,PUBLIC_URL=os.environ.get('PUBLIC_URL','http://127.0.0.1:8766'),TRUST_PROXY=os.environ.get('TRUST_PROXY')=='yes',SECRET_KEY=os.environ.get('SECRET_KEY'))
     if test_config: app.config.update(test_config)
     root=Path(app.config['DATA_DIR']).resolve();root.mkdir(parents=True,exist_ok=True,mode=0o700)
     app.config['DB_PATH']=str(root/'cargalibre.sqlite3')
@@ -40,7 +50,7 @@ def create_app(test_config=None):
         app.config['SECRET_KEY']=secret_file.read_text().strip()
     app.config['SESSION_COOKIE_SECURE']=app.config['PRODUCTION']
     if app.config['PRODUCTION'] and len(app.config['SECRET_KEY'])<64:raise RuntimeError('SECRET_KEY debe tener al menos 64 caracteres aleatorios')
-    if app.config['PRODUCTION'] and (not app.config['POLICY_APPROVED'] or not app.config['PUBLIC_URL'].startswith('https://')): raise RuntimeError('Se requieren HTTPS y POLICY_APPROVED=yes tras revisar la autorización y política')
+    if app.config['PRODUCTION'] and (not app.config['POLICY_APPROVED'] or not app.config['PUBLIC_URL'].startswith('https://')): raise RuntimeError('Se requieren HTTPS y POLICY_APPROVED=yes tras revisar el acuerdo de seguridad y su enlace')
     if app.config['TRUST_PROXY']:
         from werkzeug.middleware.proxy_fix import ProxyFix
         app.wsgi_app=ProxyFix(app.wsgi_app,x_for=1,x_proto=1,x_host=0,x_port=0,x_prefix=0)
@@ -154,15 +164,28 @@ def create_app(test_config=None):
     @admin
     def logout():
         db().execute('DELETE FROM admin_sessions WHERE token_hash=?',(digest(session.get('admin','')),));session.clear();return redirect(url_for('login'))
+    def record_filter(values):
+        filters={k:values.get(k,'').strip().upper()[:200] for k in FILTERS};clauses=[];params=[]
+        if filters['q']:
+            clauses.append('(instr(r.name,?)>0 OR instr(r.document,?)>0 OR instr(r.plate,?)>0)');params+=[filters['q']]*3
+        # Dates are Colombian calendar days; created_at is stored in UTC.
+        for k,op,extra in (('desde','>=',0),('hasta','<',1)):
+            if filters[k]:
+                try:day=datetime.combine(date.fromisoformat(filters[k])+timedelta(days=extra),daytime.min,ZoneInfo('America/Bogota')).astimezone(timezone.utc)
+                except (ValueError,OverflowError):abort(400,description='Fecha de filtro no válida.')
+                clauses.append(f'r.created_at{op}?');params.append(day.isoformat())
+        for k,column in (('sucursal','i.branch'),('despachador','i.dispatcher'),('vehiculo',"json_extract(r.payload,'$.data.tipoVehiculo')"),('pep',"json_extract(r.payload,'$.data.pep')"),('relacion',"json_extract(r.payload,'$.data.relacionCargaLibre')")):
+            if filters[k]:clauses.append(column+'=?');params.append(filters[k])
+        return filters,' FROM records r JOIN invites i ON i.id=r.invite_id'+(' WHERE '+' AND '.join(clauses) if clauses else ''),params
     @app.get('/admin')
     @admin
     def dashboard():
-        q=request.args.get('q','').strip().upper()[:100];page=max(1,min(int(request.args.get('page','1')) if request.args.get('page','1').isdigit() else 1,100000))
-        where="WHERE instr(name,?)>0 OR instr(document,?)>0 OR instr(plate,?)>0" if q else ''
-        params=(q,q,q) if q else ()
-        records=db().execute('SELECT id,created_at,name,document,plate FROM records '+where+' ORDER BY created_at DESC LIMIT 50 OFFSET ?',(*params,(page-1)*50)).fetchall()
+        filters,where,params=record_filter(request.args);page=request.args.get('page','1');page=max(1,min(int(page) if re.fullmatch('[0-9]{1,6}',page) else 1,100000))
+        total=db().execute('SELECT count(*)'+where,params).fetchone()[0]
+        records=db().execute('SELECT r.id,r.created_at,r.name,r.document,r.plate,i.branch,i.dispatcher'+where+' ORDER BY r.created_at DESC LIMIT 50 OFFSET ?',(*params,(page-1)*50)).fetchall()
+        options={k:[x[0] for x in db().execute(f'SELECT DISTINCT {k} FROM invites WHERE used_record IS NOT NULL ORDER BY 1')] for k in ('branch','dispatcher')}
         pending=db().execute('SELECT id,branch,dispatcher,expected_name,created_at,expires,revoked,used_record FROM invites ORDER BY created_at DESC LIMIT 30').fetchall()
-        return render_template('admin.html',records=records,pending=pending,q=q,page=page,production=app.config['PRODUCTION'])
+        return render_template('admin.html',records=records,pending=pending,filters=filters,active={k:v for k,v in filters.items() if v},total=total,options=options,vehicles=VEHICLES,export_limit=EXPORT_LIMIT,page=page,production=app.config['PRODUCTION'])
     @app.post('/admin/invites')
     @admin
     def new_invite():
@@ -212,7 +235,7 @@ def create_app(test_config=None):
                 if k.startswith('ten') and k!='tenedor':data.pop(k)
         if any(data.get(k) for k in ['contacto2','parentesco2','contacto2Tel']):required+=['contacto2','parentesco2','contacto2Tel']
         if any(not data.get(k) for k in required):abort(400,description='Complete todos los campos obligatorios y los datos del segundo contacto si lo incluye.')
-        enums={'pep':['SÍ','NO'],'relacionCargaLibre':['SÍ','NO'],'rol':['CONDUCTOR','PROPIETARIO','TENEDOR'],'tramite':['NUEVO','ACTUALIZACIÓN'],'tipoVehiculo':['NHR','TURBO','SENCILLO','DOBLETROQUE','PATINETA','MULA'],'propio':['SÍ','NO'],'tenedor':['SÍ','NO'],'tipoDocumento':['CÉDULA DE CIUDADANÍA','CÉDULA DE EXTRANJERÍA','OTRO','NIT']}
+        enums={'pep':['SÍ','NO'],'relacionCargaLibre':['SÍ','NO'],'rol':['CONDUCTOR','PROPIETARIO','TENEDOR'],'tramite':['NUEVO','ACTUALIZACIÓN'],'tipoVehiculo':VEHICLES,'propio':['SÍ','NO'],'tenedor':['SÍ','NO'],'tipoDocumento':['CÉDULA DE CIUDADANÍA','CÉDULA DE EXTRANJERÍA','OTRO','NIT']}
         if any(data.get(k) not in opts for k,opts in enums.items()):abort(400,description='Selección no válida.')
         if data.get('propio')=='NO' and data.get('propTipoDocumento') not in ['NIT','CÉDULA DE CIUDADANÍA']:abort(400,description='Documento de propietario inválido.')
         if data['rol']=='PROPIETARIO' and data['tipoDocumento'] not in ['NIT','CÉDULA DE CIUDADANÍA']:abort(400,description='Documento de propietario inválido.')
@@ -223,7 +246,7 @@ def create_app(test_config=None):
         if not data['modelo'].isdigit() or not 1950<=int(data['modelo'])<=datetime.now().year+1:abort(400,description='Modelo no válido.')
         if data['tipoVehiculo'] not in ['PATINETA','MULA']:data.pop('trailer',None)
         if data['documento']!=row['expected_document'] or data['telefono']!=row['expected_phone']:abort(400,description='Documento o celular no coincide con el enlace. Contacte al despachador.')
-        if raw.get('declaration') is not True or raw.get('consent') is not True:abort(400,description='Debe aceptar la autorización y la declaración antes de firmar.')
+        if raw.get('declaration') is not True or raw.get('consent') is not True:abort(400,description='Debe aceptar el Acuerdo de seguridad y la declaración antes de firmar.')
         return data
     @app.post('/api/submit')
     def submit():
@@ -248,7 +271,7 @@ def create_app(test_config=None):
                 out=io.BytesIO();bg.convert('RGB').save(out,format='PNG');png=out.getvalue()
         except Exception:abort(400,description='Dibuje una firma válida en el recuadro.')
         ident='CL-'+uuid.uuid4().hex.upper();stamp=now()
-        payload={'schema_version':FORM_VERSION,'id':ident,'created_at':stamp,'companies':COMPANIES,'branch':row['branch'],'dispatcher':row['dispatcher'],'invite_id':row['id'],'expected_identity':{'name':row['expected_name'],'document':row['expected_document'],'phone':row['expected_phone']},'data':data,'authorization':{'version':'1','text':POLICY,'url':app.config['POLICY_URL'],'accepted':True},'declaration':{'version':'1','text':DECLARATION,'accepted':True},'evidence':{'ip':request.remote_addr or '','user_agent':request.headers.get('User-Agent','')[:500],'method':'ENLACE INDIVIDUAL Y DECLARACIÓN PERSONAL','phone_verified':False},'signature_png':base64.b64encode(png).decode()}
+        payload={'schema_version':FORM_VERSION,'id':ident,'created_at':stamp,'companies':COMPANIES,'branch':row['branch'],'dispatcher':row['dispatcher'],'invite_id':row['id'],'expected_identity':{'name':row['expected_name'],'document':row['expected_document'],'phone':row['expected_phone']},'data':data,'authorization':{'version':POLICY_VERSION,'text':POLICY,'url':app.config['POLICY_URL'],'accepted':True},'declaration':{'version':'1','text':DECLARATION,'accepted':True},'evidence':{'ip':request.remote_addr or '','user_agent':request.headers.get('User-Agent','')[:500],'method':'ENLACE INDIVIDUAL Y DECLARACIÓN PERSONAL','phone_verified':False},'signature_png':base64.b64encode(png).decode()}
         pdf=make_pdf(payload,png);pdf_hash=digest(pdf);body_hash=digest(canonical(payload));manifest={'payload_hash':body_hash,'pdf_hash':pdf_hash,'id':ident};seal=sign(manifest)
         conn=db();conn.execute('BEGIN IMMEDIATE')
         try:
@@ -268,12 +291,15 @@ def create_app(test_config=None):
             if not user:abort(403,description='No tiene acceso a este comprobante.')
         row=db().execute('SELECT * FROM records WHERE id=?',(ident,)).fetchone()
         if not row:abort(404)
+        return row,verified(row)
+    def verified(row):
+        ident=row['id']
         try:
             payload=json.loads(row['payload']);manifest={'id':ident,'payload_hash':digest(canonical(payload)),'pdf_hash':digest(row['pdf'])}
             if manifest['payload_hash']!=row['payload_hash'] or manifest['pdf_hash']!=row['pdf_hash']:raise ValueError()
             key.public_key().verify(base64.b64decode(row['seal']),canonical(manifest))
-        except Exception:abort(409,description='Falló la comprobación de integridad. Contacte al administrador.')
-        return row,payload
+        except Exception:abort(409,description='Falló la comprobación de integridad del expediente '+ident+'. Contacte al administrador.')
+        return payload
     @app.get('/comprobante/<ident>')
     def receipt(ident):
         row,payload=accessible(ident)
@@ -281,6 +307,39 @@ def create_app(test_config=None):
     @app.get('/comprobante/<ident>/pdf')
     def receipt_pdf(ident):
         row,payload=accessible(ident);return send_file(io.BytesIO(row['pdf']),mimetype='application/pdf',as_attachment=True,download_name=ident+'.pdf')
+    @app.post('/admin/records/export')
+    @admin
+    def export_records():
+        if request.form.get('scope')=='all':
+            _,where,params=record_filter(request.form)
+            ids=[x[0] for x in db().execute('SELECT r.id'+where+' ORDER BY r.created_at DESC LIMIT ?',(*params,EXPORT_LIMIT+1))]
+        else:ids=list(dict.fromkeys(request.form.getlist('ids')))
+        if not ids:abort(400,description='Seleccione al menos un formulario para descargar.')
+        if len(ids)>EXPORT_LIMIT:abort(400,description=f'La descarga supera {EXPORT_LIMIT} formularios. Use los filtros, por ejemplo las fechas, para dividirla.')
+        out=tempfile.TemporaryFile()
+        try:
+            table=io.StringIO();sheet=csv.writer(table,delimiter=';');exported=[]
+            sheet.writerow(['COMPROBANTE','FECHA (COLOMBIA)','SUCURSAL','DESPACHADOR',*LABELS.values()])
+            with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as archive:
+                for ident in ids:
+                    row=db().execute('SELECT * FROM records WHERE id=?',(ident,)).fetchone()
+                    if not row:abort(404,description='Uno de los formularios seleccionados no existe.')
+                    payload=verified(row);data=payload['data']
+                    name=re.sub('[^A-Z0-9]+','-',unicodedata.normalize('NFKD',row['name']).encode('ascii','ignore').decode()).strip('-')[:60]
+                    archive.writestr(f"pdf/{row['plate']}_{name}_{ident}.pdf",row['pdf'])
+                    sheet.writerow([csv_cell(v) for v in (ident,colombia(row['created_at']),payload['branch'],payload['dispatcher'],*(data.get(k,'') for k in LABELS))])
+                    exported.append((row['invite_id'],ident))
+                archive.writestr('resumen.csv',table.getvalue().encode('utf-8-sig'))
+            conn=db();conn.execute('BEGIN IMMEDIATE')
+            try:
+                for invite_id,ident in exported:audit('RECORD_BULK_EXPORTED',invite_id,g.user['username'],{'record_id':ident,'export_size':len(exported)})
+                conn.commit()
+            except:conn.rollback();raise
+            size=out.tell();out.seek(0)
+        except:out.close();raise
+        response=send_file(out,mimetype='application/zip',as_attachment=True,download_name='cargalibre-'+datetime.now(ZoneInfo('America/Bogota')).strftime('%Y%m%d-%H%M')+'.zip')
+        response.content_length=size
+        return response
     @app.get('/admin/records/<ident>/evidence')
     @admin
     def evidence(ident):
@@ -333,7 +392,7 @@ def make_pdf(payload,png):
     for k,label in LABELS.items():
         v=payload['data'].get(k)
         if v:text(label+': '+v)
-    y-=10;text('AUTORIZACIÓN ACEPTADA',True);text(payload['authorization']['text']);text('POLÍTICA: '+payload['authorization']['url']);text('DECLARACIÓN ACEPTADA',True);text(DECLARATION)
+    y-=10;text('ACUERDO DE SEGURIDAD ACEPTADO (VERSIÓN '+payload['authorization']['version']+')',True);text(payload['authorization']['text']);text('ACUERDO: '+payload['authorization']['url']);text('DECLARACIÓN ACEPTADA',True);text(DECLARATION)
     text('IP DE ENVÍO: '+payload['evidence']['ip']);text('CELULAR DECLARADO; SIN VERIFICACIÓN TÉCNICA DE TITULARIDAD.')
     if y<170:c.showPage();y=h-45
     c.drawImage(ImageReader(io.BytesIO(png)),40,y-75,width=250,height=75,preserveAspectRatio=True);y-=90

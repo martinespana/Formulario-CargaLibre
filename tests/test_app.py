@@ -1,5 +1,8 @@
-import base64,copy,io,json,os,re,sqlite3,sys,tempfile,unittest
+import base64,copy,csv,io,json,os,re,sqlite3,sys,tempfile,unittest,zipfile
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app import create_app
 from backup import backup,prune,restore
@@ -43,7 +46,9 @@ class PlatformTests(unittest.TestCase):
   self.assertEqual(envelope['payload']['data']['pep'],'NO')
   self.assertEqual(envelope['payload']['data']['relacionCargaLibre'],'SÍ')
   self.assertEqual(envelope['payload']['schema_version'],2)
+  accepted=envelope['payload']['authorization'];self.assertEqual((accepted['version'],accepted['url']),('V01','https://cargalibre.com.co/acuerdo-seguridad-conductores/'));self.assertTrue(accepted['text'].startswith('Leí y acepto el Acuerdo de seguridad.'))
   receipt=self.driver.get(res.json['receipt']).text
+  self.assertIn('Acuerdo de seguridad aceptado (versión V01)',receipt)
   self.assertIn('¿USTED ES UNA PERSONA EXPUESTA POLÍTICAMENTE (PEP)?',receipt)
   self.assertIn('CONTRAPARTE ACTIVA DE CARGA LIBRE?',receipt)
   pdf=self.driver.get(res.json['receipt']+'/pdf').data;check_envelope(envelope,self.app.config['PUBLIC_KEY'],pdf)
@@ -106,6 +111,30 @@ class PlatformTests(unittest.TestCase):
   self.assertEqual(self.driver.get('/api/context').json['draft'],{'pep':'SÍ','relacionCargaLibre':'NO'})
   data=self.data();data['version']='obsolete-form-version'
   self.assertEqual(self.submit(data).status_code,409)
+ def test_filters_and_bulk_download(self):
+  ids=[]
+  for changes in [{'placa':'AAA111','pep':'Sí','relacionCargaLibre':'No','ciudad':'=1+1'},{'placa':'BBB222','tipoVehiculo':'MULA'}]:
+   self.setup_driver();data=self.data();data.update(changes);res=self.submit(data);self.assertEqual(res.status_code,200,res.text);ids.append(res.json['id'])
+  one,two=ids;today=datetime.now(ZoneInfo('America/Bogota')).date();day=lambda n:(today+timedelta(days=n)).isoformat()
+  for query,expected in [({'pep':'SÍ'},{one}),({'relacion':'SÍ'},{two}),({'vehiculo':'MULA'},{two}),({'sucursal':'BOGOTA'},{one,two}),({'despachador':'OTRO'},set()),({'desde':day(-1),'hasta':day(1)},{one,two}),({'desde':day(2)},set()),({'hasta':day(-2)},set()),({'q':'AAA111','pep':'NO'},set())]:
+   with self.subTest(query=query):
+    page=self.admin.get('/admin',query_string=query);self.assertEqual(page.status_code,200);self.assertEqual({i for i in ids if i in page.text},expected)
+  self.assertEqual(self.admin.get('/admin?desde=ayer').status_code,400)
+  self.assertEqual(self.admin.get('/admin?hasta=9999-12-31').status_code,400)
+  def export(client=self.admin,**form):return client.post('/admin/records/export',data={'csrf':self.csrf,**form})
+  def content(response):
+   self.assertEqual(response.status_code,200);archive=zipfile.ZipFile(io.BytesIO(response.data));self.assertIsNone(archive.testzip())
+   return archive,list(csv.DictReader(io.StringIO(archive.read('resumen.csv').decode('utf-8-sig')),delimiter=';'))
+  archive,rows=content(export(scope='all'));self.assertEqual({r['COMPROBANTE'] for r in rows},set(ids));self.assertEqual(len(archive.namelist()),3)
+  archive,rows=content(export(scope='all',pep='SÍ'));self.assertEqual([r['COMPROBANTE'] for r in rows],[one]);self.assertEqual(rows[0]['CIUDAD'],"'=1+1")
+  pdf=next(n for n in archive.namelist() if n.endswith('.pdf'));self.assertEqual(archive.read(pdf),self.admin.get('/comprobante/'+one+'/pdf').data)
+  _,rows=content(export(scope='selected',ids=[two,two]));self.assertEqual([r['COMPROBANTE'] for r in rows],[two])
+  self.assertEqual(export(scope='selected').status_code,400);self.assertEqual(export(scope='selected',ids=['CL-NOEXISTE']).status_code,404)
+  self.assertEqual(self.admin.post('/admin/records/export',data={'scope':'all'}).status_code,403)
+  with self.driver.session_transaction() as s:token=s['csrf']
+  self.assertEqual(self.driver.post('/admin/records/export',data={'csrf':token,'scope':'all'}).status_code,302)
+  self.assertIn('RECORD_BULK_EXPORTED',self.admin.get('/admin/records/'+one+'/history').text)
+  with patch('app.EXPORT_LIMIT',1):self.assertEqual(export(scope='all').status_code,400)
  def test_fail_closed_production(self):
   with self.assertRaises(RuntimeError):create_app({'DATA_DIR':str(self.root/'prod'),'PRODUCTION':True,'SECRET_KEY':'secret','POLICY_APPROVED':False})
 if __name__=='__main__':unittest.main()
