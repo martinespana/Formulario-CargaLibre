@@ -15,12 +15,13 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 
 DECLARATION = 'Declaro que soy la persona identificada en este formulario, que lo he diligenciado personalmente y que la información suministrada es veraz. Confirmo que he revisado su contenido y que la firma registrada corresponde a mi manifestación de aceptación.'
-FORM_VERSION = 2
+FORM_VERSION = 3
 COMPANIES = 'COOPERATIVA CARGA LIBRE Y CARGA LIBRE S.A.S.'
+POLICY = 'Autorizo a Cooperativa Carga Libre y Carga Libre S.A.S. a tratar los datos suministrados para la evaluación y vinculación de conductores terceros, verificación de referencias y seguridad de las operaciones de transporte. He podido consultar la política de tratamiento de datos y los canales para ejercer mis derechos.'
 # Text, link and version of the agreement are sealed together in each record: change all three at once.
-POLICY = 'Leí y acepto el Acuerdo de seguridad. Me comprometo a cuidar la carga, los precintos y la información del viaje, a no participar en actividades ilícitas, a no ofrecer ni recibir sobornos y a avisar de inmediato cualquier novedad.'
-POLICY_URL = 'https://cargalibre.com.co/acuerdo-seguridad-conductores/'
-POLICY_VERSION = 'V01'
+AGREEMENT = 'Leí y acepto el Acuerdo de seguridad. Me comprometo a cuidar la carga, los precintos y la información del viaje, a no participar en actividades ilícitas, a no ofrecer ni recibir sobornos y a avisar de inmediato cualquier novedad.'
+AGREEMENT_URL = 'https://cargalibre.com.co/acuerdo-seguridad-conductores/'
+AGREEMENT_VERSION = 'V01'
 LABELS = {'nombre':'NOMBRES Y APELLIDOS','documento':'DOCUMENTO','tipoDocumento':'TIPO DE DOCUMENTO','telefono':'CELULAR DECLARADO (SIN VERIFICACIÓN TÉCNICA)','ciudad':'CIUDAD','direccion':'DIRECCIÓN','pep':'¿USTED ES UNA PERSONA EXPUESTA POLÍTICAMENTE (PEP)?','relacionCargaLibre':'¿USTED O LA EMPRESA QUE REPRESENTA ES FAMILIAR O TIENE ALGUNA RELACIÓN CON ALGÚN COLABORADOR, CLIENTE, PROVEEDOR O CONTRAPARTE ACTIVA DE CARGA LIBRE?','rol':'QUIEN DILIGENCIA','tramite':'TIPO DE REGISTRO','placa':'PLACA','modelo':'MODELO','tipoVehiculo':'TIPO DE VEHÍCULO','trailer':'PLACA TRÁILER','propio':'¿ES EL PROPIETARIO?','tenedor':'¿EXISTE OTRO TENEDOR?','propNombre':'PROPIETARIO','propTipoDocumento':'TIPO DE DOCUMENTO PROPIETARIO','propDocumento':'DOCUMENTO PROPIETARIO','propTelefono':'TELÉFONO PROPIETARIO','propCiudad':'CIUDAD PROPIETARIO','propDireccion':'DIRECCIÓN PROPIETARIO','tenNombre':'TENEDOR','tenDocumento':'DOCUMENTO TENEDOR','tenTelefono':'TELÉFONO TENEDOR','tenCiudad':'CIUDAD TENEDOR','tenDireccion':'DIRECCIÓN TENEDOR','contacto':'CONTACTO DE EMERGENCIA','parentesco':'PARENTESCO','contactoTel':'TELÉFONO DE EMERGENCIA','contacto2':'SEGUNDO CONTACTO','parentesco2':'PARENTESCO SEGUNDO CONTACTO','contacto2Tel':'TELÉFONO SEGUNDO CONTACTO','empresaA':'REFERENCIA A','empresaATel':'TELÉFONO REFERENCIA A','empresaB':'REFERENCIA B','empresaBTel':'TELÉFONO REFERENCIA B'}
 
 VEHICLES = ['NHR','TURBO','SENCILLO','DOBLETROQUE','PATINETA','MULA']
@@ -39,7 +40,7 @@ def connect(path):
 
 def create_app(test_config=None):
     app=Flask(__name__)
-    app.config.update(DATA_DIR=os.environ.get('DATA_DIR','./data'),PRODUCTION=os.environ.get('APP_ENV')=='production',TESTING=False,MAX_CONTENT_LENGTH=700_000,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',PERMANENT_SESSION_LIFETIME=86400*7,POLICY_APPROVED=os.environ.get('POLICY_APPROVED')=='yes',POLICY_URL=POLICY_URL,PUBLIC_URL=os.environ.get('PUBLIC_URL','http://127.0.0.1:8766'),TRUST_PROXY=os.environ.get('TRUST_PROXY')=='yes',SECRET_KEY=os.environ.get('SECRET_KEY'))
+    app.config.update(DATA_DIR=os.environ.get('DATA_DIR','./data'),PRODUCTION=os.environ.get('APP_ENV')=='production',TESTING=False,MAX_CONTENT_LENGTH=700_000,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',PERMANENT_SESSION_LIFETIME=86400*7,POLICY_APPROVED=os.environ.get('POLICY_APPROVED')=='yes',POLICY_URL=os.environ.get('POLICY_URL','https://cargalibre.com.co/tratamiento-datos'),PUBLIC_URL=os.environ.get('PUBLIC_URL','http://127.0.0.1:8766'),TRUST_PROXY=os.environ.get('TRUST_PROXY')=='yes',SECRET_KEY=os.environ.get('SECRET_KEY'))
     if test_config: app.config.update(test_config)
     root=Path(app.config['DATA_DIR']).resolve();root.mkdir(parents=True,exist_ok=True,mode=0o700)
     app.config['DB_PATH']=str(root/'cargalibre.sqlite3')
@@ -50,7 +51,7 @@ def create_app(test_config=None):
         app.config['SECRET_KEY']=secret_file.read_text().strip()
     app.config['SESSION_COOKIE_SECURE']=app.config['PRODUCTION']
     if app.config['PRODUCTION'] and len(app.config['SECRET_KEY'])<64:raise RuntimeError('SECRET_KEY debe tener al menos 64 caracteres aleatorios')
-    if app.config['PRODUCTION'] and (not app.config['POLICY_APPROVED'] or not app.config['PUBLIC_URL'].startswith('https://')): raise RuntimeError('Se requieren HTTPS y POLICY_APPROVED=yes tras revisar el acuerdo de seguridad y su enlace')
+    if app.config['PRODUCTION'] and (not app.config['POLICY_APPROVED'] or not app.config['PUBLIC_URL'].startswith('https://')): raise RuntimeError('Se requieren HTTPS y POLICY_APPROVED=yes tras revisar la autorización, la política y el acuerdo de seguridad')
     if app.config['TRUST_PROXY']:
         from werkzeug.middleware.proxy_fix import ProxyFix
         app.wsgi_app=ProxyFix(app.wsgi_app,x_for=1,x_proto=1,x_host=0,x_port=0,x_prefix=0)
@@ -210,9 +211,10 @@ def create_app(test_config=None):
         return redirect(url_for('form_page'))
     @app.get('/formulario')
     def form_page():invite();return render_template('form.html')
+    def form_version():return digest(canonical([FORM_VERSION,DECLARATION,POLICY,app.config['POLICY_URL'],AGREEMENT,AGREEMENT_URL,AGREEMENT_VERSION]))
     @app.get('/api/context')
     def context():
-        row=invite();return jsonify(csrf=csrf(),branch=row['branch'],dispatcher=row['dispatcher'],created_at=row['created_at'],server_time=now(),expected={'nombre':row['expected_name'],'documento':row['expected_document'],'telefono':row['expected_phone']},draft=json.loads(row['draft']) if row['draft'] else {},version=digest(canonical([FORM_VERSION,DECLARATION,POLICY,app.config['POLICY_URL']])),declaration=DECLARATION,policy=POLICY,policy_url=app.config['POLICY_URL'],production=app.config['PRODUCTION'])
+        row=invite();return jsonify(csrf=csrf(),branch=row['branch'],dispatcher=row['dispatcher'],created_at=row['created_at'],server_time=now(),expected={'nombre':row['expected_name'],'documento':row['expected_document'],'telefono':row['expected_phone']},draft=json.loads(row['draft']) if row['draft'] else {},version=form_version(),declaration=DECLARATION,policy=POLICY,policy_url=app.config['POLICY_URL'],agreement=AGREEMENT,agreement_url=AGREEMENT_URL,production=app.config['PRODUCTION'])
     @app.post('/api/draft')
     def draft():
         row=invite();raw=request.get_json(silent=True)
@@ -246,7 +248,7 @@ def create_app(test_config=None):
         if not data['modelo'].isdigit() or not 1950<=int(data['modelo'])<=datetime.now().year+1:abort(400,description='Modelo no válido.')
         if data['tipoVehiculo'] not in ['PATINETA','MULA']:data.pop('trailer',None)
         if data['documento']!=row['expected_document'] or data['telefono']!=row['expected_phone']:abort(400,description='Documento o celular no coincide con el enlace. Contacte al despachador.')
-        if raw.get('declaration') is not True or raw.get('consent') is not True:abort(400,description='Debe aceptar el Acuerdo de seguridad y la declaración antes de firmar.')
+        if any(raw.get(k) is not True for k in ('declaration','consent','agreement')):abort(400,description='Debe aceptar la autorización de datos, el Acuerdo de seguridad y la declaración antes de firmar.')
         return data
     @app.post('/api/submit')
     def submit():
@@ -256,8 +258,10 @@ def create_app(test_config=None):
             abort(410,description='El enlace ya fue utilizado.')
         if row['expires']<time.time():abort(410)
         rate('submit:'+row['id'],20,3600)
-        raw=request.get_json(silent=True);data=validate(raw,row)
-        if raw.get('version')!=digest(canonical([FORM_VERSION,DECLARATION,POLICY,app.config['POLICY_URL']])):abort(409,description='El texto del formulario cambió. Recargue y revíselo antes de firmar.')
+        raw=request.get_json(silent=True)
+        # Checked first so a form opened before an update asks for a reload, not for boxes it does not show.
+        if isinstance(raw,dict) and raw.get('version')!=form_version():abort(409,description='El texto del formulario cambió. Recargue y revíselo antes de firmar.')
+        data=validate(raw,row)
         sig=raw.get('signature','')
         if not isinstance(sig,str) or not sig.startswith('data:image/png;base64,') or len(sig)>500000:abort(400,description='Firma inválida.')
         try:
@@ -271,7 +275,7 @@ def create_app(test_config=None):
                 out=io.BytesIO();bg.convert('RGB').save(out,format='PNG');png=out.getvalue()
         except Exception:abort(400,description='Dibuje una firma válida en el recuadro.')
         ident='CL-'+uuid.uuid4().hex.upper();stamp=now()
-        payload={'schema_version':FORM_VERSION,'id':ident,'created_at':stamp,'companies':COMPANIES,'branch':row['branch'],'dispatcher':row['dispatcher'],'invite_id':row['id'],'expected_identity':{'name':row['expected_name'],'document':row['expected_document'],'phone':row['expected_phone']},'data':data,'authorization':{'version':POLICY_VERSION,'text':POLICY,'url':app.config['POLICY_URL'],'accepted':True},'declaration':{'version':'1','text':DECLARATION,'accepted':True},'evidence':{'ip':request.remote_addr or '','user_agent':request.headers.get('User-Agent','')[:500],'method':'ENLACE INDIVIDUAL Y DECLARACIÓN PERSONAL','phone_verified':False},'signature_png':base64.b64encode(png).decode()}
+        payload={'schema_version':FORM_VERSION,'id':ident,'created_at':stamp,'companies':COMPANIES,'branch':row['branch'],'dispatcher':row['dispatcher'],'invite_id':row['id'],'expected_identity':{'name':row['expected_name'],'document':row['expected_document'],'phone':row['expected_phone']},'data':data,'authorization':{'version':'1','text':POLICY,'url':app.config['POLICY_URL'],'accepted':True},'agreement':{'version':AGREEMENT_VERSION,'text':AGREEMENT,'url':AGREEMENT_URL,'accepted':True},'declaration':{'version':'1','text':DECLARATION,'accepted':True},'evidence':{'ip':request.remote_addr or '','user_agent':request.headers.get('User-Agent','')[:500],'method':'ENLACE INDIVIDUAL Y DECLARACIÓN PERSONAL','phone_verified':False},'signature_png':base64.b64encode(png).decode()}
         pdf=make_pdf(payload,png);pdf_hash=digest(pdf);body_hash=digest(canonical(payload));manifest={'payload_hash':body_hash,'pdf_hash':pdf_hash,'id':ident};seal=sign(manifest)
         conn=db();conn.execute('BEGIN IMMEDIATE')
         try:
@@ -392,7 +396,7 @@ def make_pdf(payload,png):
     for k,label in LABELS.items():
         v=payload['data'].get(k)
         if v:text(label+': '+v)
-    y-=10;text('ACUERDO DE SEGURIDAD ACEPTADO (VERSIÓN '+payload['authorization']['version']+')',True);text(payload['authorization']['text']);text('ACUERDO: '+payload['authorization']['url']);text('DECLARACIÓN ACEPTADA',True);text(DECLARATION)
+    y-=10;text('AUTORIZACIÓN ACEPTADA',True);text(payload['authorization']['text']);text('POLÍTICA: '+payload['authorization']['url']);text('ACUERDO DE SEGURIDAD ACEPTADO (VERSIÓN '+payload['agreement']['version']+')',True);text(payload['agreement']['text']);text('ACUERDO: '+payload['agreement']['url']);text('DECLARACIÓN ACEPTADA',True);text(DECLARATION)
     text('IP DE ENVÍO: '+payload['evidence']['ip']);text('CELULAR DECLARADO; SIN VERIFICACIÓN TÉCNICA DE TITULARIDAD.')
     if y<170:c.showPage();y=h-45
     c.drawImage(ImageReader(io.BytesIO(png)),40,y-75,width=250,height=75,preserveAspectRatio=True);y-=90

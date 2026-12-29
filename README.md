@@ -4,7 +4,7 @@ Aplicación de servidor con formulario móvil, enlaces individuales de un solo u
 
 ## Qué significa la evidencia
 
-Se conserva la declaración aceptada, el acuerdo de seguridad aceptado con su enlace y versión, respuestas normalizadas, firma dibujada, hora UTC del servidor, IP observada, navegador e identificador interno del enlace. El celular se declara; no se verifica su titularidad. La IP tampoco identifica por sí sola a una persona. El enlace puede ser reenviado: debe entregarse individualmente por el canal habitual del despachador.
+Se conserva la declaración aceptada, la autorización de datos y el acuerdo de seguridad, cada uno con su enlace y versión, respuestas normalizadas, firma dibujada, hora UTC del servidor, IP observada, navegador e identificador interno del enlace. El celular se declara; no se verifica su titularidad. La IP tampoco identifica por sí sola a una persona. El enlace puede ser reenviado: debe entregarse individualmente por el canal habitual del despachador.
 
 Un expediente finalizado no tiene rutas de edición o borrado. Disparadores de base de datos bloquean UPDATE/DELETE. Cada JSON y PDF tiene huella SHA-256 y un sello Ed25519 que se verifica antes de entregarlo. El PDF descargado se puede alterar con herramientas externas, pero dejaría de coincidir con el original y fallaría su verificación. El administrador funcional no puede modificar el expediente. Una persona con acceso raíz a la VPS sí puede atacar archivos y claves: para evidencia resistente a ese riesgo conserve la clave pública y copias fuera de la VPS. El sello del servidor no es un certificado de firma digital emitido por una entidad de certificación.
 
@@ -30,7 +30,7 @@ Abra http://127.0.0.1:8766/admin. Cree un enlace con nombre, documento, celular,
 2. Configure DNS del subdominio hacia la VPS. Instale Docker y Compose desde sus fuentes oficiales.
 3. Copie el proyecto en `/opt/cargalibre`, copie `.env.example` como `.env` y complete DOMAIN y PUBLIC_URL con su dominio HTTPS.
 4. Genere SECRET_KEY con `python3 -c 'import secrets; print(secrets.token_hex(32))'`. Guárdela únicamente en `.env`.
-5. Revise las razones sociales, texto y enlace del acuerdo de seguridad y derechos/canales de contacto. Si cambia el acuerdo publicado, actualice juntos POLICY, POLICY_URL y POLICY_VERSION en app.py; la variable POLICY_URL de `.env` ya no se usa. Solo después marque `POLICY_APPROVED=yes`. La aplicación se niega a arrancar en producción sin esto y sin HTTPS.
+5. Revise las razones sociales, texto de autorización, URL real de política, acuerdo de seguridad y derechos/canales de contacto. Ajuste POLICY en app.py si hace falta. Si cambia el acuerdo publicado, actualice juntos AGREEMENT, AGREEMENT_URL y AGREEMENT_VERSION. Solo después marque `POLICY_APPROVED=yes`. La aplicación se niega a arrancar en producción sin esto y sin HTTPS.
 6. `docker compose up -d --build`
 7. `docker compose exec app flask --app 'app:create_app' create-admin`
 8. Abra `https://su-dominio/admin` y haga una prueba ficticia completa antes de usar datos reales.
@@ -90,7 +90,7 @@ python verify.py --evidence expediente-evidencia.json --pdf expediente.pdf --pub
 - Contraseñas con scrypt, sesiones privadas con vencimiento de ocho horas, CSRF, límite de intentos y cookies seguras en producción.
 - Los errores y logs no deben contener contraseñas ni tokens de enlaces. El despliegue no habilita logs de acceso con URLs privadas.
 - No hay borrado automático de formularios. La conservación a largo plazo requiere presupuesto de almacenamiento, monitoreo, respaldos y una política de conservación conforme a la finalidad y obligaciones aplicables.
-- La aceptación del conductor no representa la aceptación del propietario o tenedor. El texto jurídico final requiere revisión de la organización.
+- La autorización del conductor no representa la aceptación del propietario o tenedor. El texto jurídico final requiere revisión de la organización.
 - Se usa SQLite con WAL y transacciones atómicas, adecuado para esta carga inicial. No comparta la base por NFS ni ejecute múltiples VPS sobre el mismo archivo.
 
 ## Pruebas

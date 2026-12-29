@@ -29,7 +29,7 @@ class PlatformTests(unittest.TestCase):
   link=self.link();self.assertEqual(self.driver.get(link).status_code,302);ctx=self.driver.get('/api/context').json;self.token=ctx['csrf'];self.version=ctx['version'];return link
  def data(self):
   image=Image.new('RGB',(1000,360),'white');ImageDraw.Draw(image).line([(50,100),(500,200),(850,50)],fill='black',width=5);out=io.BytesIO();image.save(out,format='PNG')
-  return {'nombre':'conductor de prueba','documento':'PRUEBA001','telefono':'0000000000','tipoDocumento':'Otro','ciudad':'bogotá','direccion':'prueba','pep':'No','relacionCargaLibre':'Sí','rol':'Conductor','tramite':'Nuevo','placa':'zzz000','modelo':'2020','tipoVehiculo':'NHR','trailer':'DO NOT KEEP','propio':'Sí','tenedor':'No','contacto':'ficticio','parentesco':'hermano','contactoTel':'0000000000','empresaA':'prueba a','empresaATel':'0000000000','empresaB':'prueba b','empresaBTel':'0000000000','version':self.version,'consent':True,'declaration':True,'signature':'data:image/png;base64,'+base64.b64encode(out.getvalue()).decode()}
+  return {'nombre':'conductor de prueba','documento':'PRUEBA001','telefono':'0000000000','tipoDocumento':'Otro','ciudad':'bogotá','direccion':'prueba','pep':'No','relacionCargaLibre':'Sí','rol':'Conductor','tramite':'Nuevo','placa':'zzz000','modelo':'2020','tipoVehiculo':'NHR','trailer':'DO NOT KEEP','propio':'Sí','tenedor':'No','contacto':'ficticio','parentesco':'hermano','contactoTel':'0000000000','empresaA':'prueba a','empresaATel':'0000000000','empresaB':'prueba b','empresaBTel':'0000000000','version':self.version,'consent':True,'agreement':True,'declaration':True,'signature':'data:image/png;base64,'+base64.b64encode(out.getvalue()).decode()}
  def submit(self,data=None):return self.driver.post('/api/submit',json=data or self.data(),headers={'X-CSRF-Token':self.token,'User-Agent':'Automated fictitious test','X-Forwarded-For':'203.0.113.2'})
  def test_full_flow_integrity_filters_and_immutability(self):
   link=self.setup_driver();self.assertEqual(self.driver.post('/api/draft',json={'nombre':'prueba'},headers={'X-CSRF-Token':self.token}).status_code,200)
@@ -45,10 +45,11 @@ class PlatformTests(unittest.TestCase):
   self.assertNotIn('/f/',json.dumps(envelope))
   self.assertEqual(envelope['payload']['data']['pep'],'NO')
   self.assertEqual(envelope['payload']['data']['relacionCargaLibre'],'SÍ')
-  self.assertEqual(envelope['payload']['schema_version'],2)
-  accepted=envelope['payload']['authorization'];self.assertEqual((accepted['version'],accepted['url']),('V01','https://cargalibre.com.co/acuerdo-seguridad-conductores/'));self.assertTrue(accepted['text'].startswith('Leí y acepto el Acuerdo de seguridad.'))
+  self.assertEqual(envelope['payload']['schema_version'],3)
+  policy=envelope['payload']['authorization'];self.assertEqual((policy['version'],policy['url']),('1','https://cargalibre.com.co/tratamiento-datos'));self.assertTrue(policy['text'].startswith('Autorizo a Cooperativa Carga Libre'))
+  accepted=envelope['payload']['agreement'];self.assertEqual((accepted['version'],accepted['url']),('V01','https://cargalibre.com.co/acuerdo-seguridad-conductores/'));self.assertTrue(accepted['text'].startswith('Leí y acepto el Acuerdo de seguridad.'))
   receipt=self.driver.get(res.json['receipt']).text
-  self.assertIn('Acuerdo de seguridad aceptado (versión V01)',receipt)
+  self.assertIn('Autorización aceptada',receipt);self.assertIn('Acuerdo de seguridad aceptado (versión V01)',receipt)
   self.assertIn('¿USTED ES UNA PERSONA EXPUESTA POLÍTICAMENTE (PEP)?',receipt)
   self.assertIn('CONTRAPARTE ACTIVA DE CARGA LIBRE?',receipt)
   pdf=self.driver.get(res.json['receipt']+'/pdf').data;check_envelope(envelope,self.app.config['PUBLIC_KEY'],pdf)
@@ -63,7 +64,7 @@ class PlatformTests(unittest.TestCase):
   self.assertEqual(check_database(self.app.config['DB_PATH'],self.app.config['PUBLIC_KEY'])['records'],1)
  def test_validation_and_csrf(self):
   self.setup_driver()
-  for key,value in [('telefono','123'),('contactoTel','12345abc90'),('declaration',False),('consent',False),('modelo','1000'),('propio','INVALID')]:
+  for key,value in [('telefono','123'),('contactoTel','12345abc90'),('declaration',False),('consent',False),('agreement',False),('agreement','true'),('modelo','1000'),('propio','INVALID')]:
    d=self.data();d[key]=value;self.assertEqual(self.submit(d).status_code,400,(key,self.submit(d).text))
   d=self.data();d['contacto2']='ALGUIEN';self.assertEqual(self.submit(d).status_code,400)
   d=self.data();d['signature']='data:image/png;base64,'+base64.b64encode(b'not png').decode();self.assertEqual(self.submit(d).status_code,400)
@@ -109,7 +110,7 @@ class PlatformTests(unittest.TestCase):
   self.setup_driver()
   self.assertEqual(self.driver.post('/api/draft',json={'pep':'Sí','relacionCargaLibre':'No'},headers={'X-CSRF-Token':self.token}).status_code,200)
   self.assertEqual(self.driver.get('/api/context').json['draft'],{'pep':'SÍ','relacionCargaLibre':'NO'})
-  data=self.data();data['version']='obsolete-form-version'
+  data=self.data();data['version']='obsolete-form-version';data.pop('agreement')
   self.assertEqual(self.submit(data).status_code,409)
  def test_filters_and_bulk_download(self):
   ids=[]
